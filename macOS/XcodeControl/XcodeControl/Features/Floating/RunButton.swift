@@ -114,6 +114,8 @@ struct RunButton: View {
                         .updating($holding) { value, pressed, _ in
                             pressed = hypot(value.translation.width, value.translation.height) <= 10
                         })
+                    // Let the gesture receive the first click while another window has focus.
+                    .allowsWindowActivationEvents(true)
                     .accessibilityHidden(true)
             }
         }
