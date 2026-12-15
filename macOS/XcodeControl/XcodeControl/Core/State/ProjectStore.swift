@@ -58,7 +58,10 @@ final class ProjectStore {
     /// 路径已失效的项目 id，列表中置灰
     private(set) var missingProjectIDs: Set<UUID> = []
 
-    /// 由 AppState 注入（轮询间隔等仍从 prefs 读）
+    @ObservationIgnored
+    private var appNameTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// 由 AppState 注入
     var prefs: Preferences?
 
     private let store = RecentProjectsStore()
@@ -84,6 +87,15 @@ final class ProjectStore {
         refreshMissingFlags()
         scheduleIconRefresh()
         scheduleGitMetadataRefresh()
+    }
+
+    var currentDisplayName: String? {
+        current.map { displayName(for: $0) }
+    }
+
+    func displayName(for project: XcodeProject) -> String {
+        guard prefs?.showAppName == true else { return project.name }
+        return project.cachedAppName?.name ?? project.name
     }
 
     var hasProject: Bool { current != nil && currentURL != nil }
@@ -119,7 +131,8 @@ final class ProjectStore {
             let resolved = try BookmarkStore.resolve(project.bookmark)
             missingProjectIDs.remove(project.id)
 
-            var updated = project
+            var updated = items.first { $0.id == project.id } ?? project
+            if updated.lastKnownPath != resolved.url.path { updated.cachedAppName = nil }
             updated.lastKnownPath = resolved.url.path
             updated.lastOpenedAt = Date()
             if resolved.needsRefresh, let fresh = try? BookmarkStore.makeBookmark(for: resolved.url) {
@@ -160,6 +173,8 @@ final class ProjectStore {
                 upsert(updated)
                 if makeCurrent {
                     await self.makeCurrent(updated, url: url)
+                } else {
+                    scheduleAppNameRefresh(for: updated)
                 }
                 if refreshIcon {
                     scheduleIconRefresh(for: updated.id)
@@ -179,6 +194,8 @@ final class ProjectStore {
             upsert(project)
             if makeCurrent {
                 await self.makeCurrent(project, url: url)
+            } else {
+                scheduleAppNameRefresh(for: project)
             }
             if refreshIcon {
                 scheduleIconRefresh(for: project.id)
@@ -220,12 +237,14 @@ final class ProjectStore {
         guard let project = current, let url = currentURL else { return }
         isLoading = true
         defer { isLoading = false }
+        scheduleAppNameRefresh(for: project)
         await loadInfo(for: project, url: url)
     }
 
     func remove(_ project: XcodeProject) {
         items.removeAll { $0.id == project.id }
         missingProjectIDs.remove(project.id)
+        appNameTasks.removeValue(forKey: project.id)?.cancel()
         icons.removeValue(forKey: project.id)
         projectGitMetadata.removeValue(forKey: project.id)
         store.save(items)
@@ -245,6 +264,7 @@ final class ProjectStore {
     func clearAll() {
         guard !items.isEmpty else { return }
         items = []
+        refreshAppNames()
         missingProjectIDs = []
         icons = [:]
         projectGitMetadata = [:]
@@ -645,11 +665,50 @@ final class ProjectStore {
     }
 
     private func persistCurrentContext() {
-        guard var project = current else { return }
+        guard var project = current,
+              project.lastScheme != selectedScheme || project.lastConfiguration != selectedConfiguration
+        else { return }
+        project.cachedAppName = nil
         project.lastScheme = selectedScheme
         project.lastConfiguration = selectedConfiguration
-        current = project
         upsert(project)
+        scheduleAppNameRefresh(for: project)
+    }
+
+    // MARK: - 应用名
+
+    func refreshAppNames() {
+        for task in appNameTasks.values { task.cancel() }
+        appNameTasks.removeAll()
+        guard prefs?.showAppName == true else { return }
+        for project in items { scheduleAppNameRefresh(for: project) }
+    }
+
+    func recordBuiltAppName(for project: XcodeProject, product: URL) {
+        // 构建过程中用户可能已经切换了项目、Scheme 或配置。
+        guard let latest = items.first(where: { $0.id == project.id }),
+              latest.lastScheme == project.lastScheme,
+              latest.lastConfiguration == project.lastConfiguration,
+              latest.lastKnownPath == project.lastKnownPath else { return }
+        scheduleAppNameRefresh(for: latest, product: product)
+    }
+
+    private func scheduleAppNameRefresh(for project: XcodeProject, product: URL? = nil) {
+        guard let prefs, prefs.showAppName else { return }
+        let id = project.id
+        let language = prefs.resolvedLanguage.rawValue
+        appNameTasks[id]?.cancel()
+        appNameTasks[id] = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let record = await AppNameReader.read(project, language: language, product: product)
+            guard !Task.isCancelled, let self else { return }
+            self.appNameTasks[id] = nil
+            // 只合并名称，不能覆盖扫描期间用户刚修改的设备、排序或 bookmark。
+            guard var latest = self.items.first(where: { $0.id == id }),
+                  latest.cachedAppName != record else { return }
+            latest.cachedAppName = record
+            self.upsert(latest)
+        }
     }
 
     // MARK: - 私有
@@ -660,6 +719,7 @@ final class ProjectStore {
 
         current = project
         currentURL = url
+        scheduleAppNameRefresh(for: project)
         resetGitState()
         store.currentProjectID = project.id
 

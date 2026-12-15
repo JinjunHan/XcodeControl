@@ -268,6 +268,7 @@ enum DefaultsKey {
     static let dimmedOpacity = "xcc.dimmedOpacity"
     static let showPanelOnLaunch = "xcc.showPanelOnLaunch"
     static let showSettingsOnLaunch = "xcc.showSettingsOnLaunch"
+    static let showAppName = "xcc.showAppName"
     static let showGitBranch = "xcc.showGitBranch"
     static let logCapacity = "xcc.logCapacity"
 

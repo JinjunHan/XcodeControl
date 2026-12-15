@@ -155,11 +155,11 @@ struct ProjectPane: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(project.name)
+                    Text(state.projects.displayName(for: project))
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(project.name)
+                        .help(project.lastKnownPath)
                         .foregroundStyle(isMissing ? .secondary : .primary)
                     Text(project.kind == .workspace ? "workspace" : "project")
                         .font(.caption2)

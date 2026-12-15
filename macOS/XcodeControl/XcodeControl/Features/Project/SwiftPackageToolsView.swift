@@ -117,7 +117,7 @@ struct SwiftPackageToolsView: View {
                 Text("Swift Package")
                     .font(Theme.Font.secondary.weight(.semibold))
                     .foregroundStyle(Theme.Palette.textPrimary)
-                Text(state.projects.current?.name ?? "—")
+                Text(state.projects.currentDisplayName ?? "—")
                     .font(Theme.Font.tertiary)
                     .foregroundStyle(Theme.Palette.textTertiary)
                     .lineLimit(1)

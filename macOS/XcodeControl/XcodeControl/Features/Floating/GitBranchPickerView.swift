@@ -134,7 +134,7 @@ struct GitBranchPickerView: View {
             expandableFolder: expandableFolder,
             isExpanded: isExpanded,
             worktree: worktree,
-            managedProjectName: managedProject?.name,
+            managedProjectName: managedProject.map { projects.displayName(for: $0) },
             isSelected: branch == projects.currentGitReference,
             isBusy: isBusy,
             isDisabled: state.run.phase.isWorking || projects.isGitBranchBusy,

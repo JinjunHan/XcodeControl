@@ -251,6 +251,7 @@ final class AppState {
         // 配置先于各 Store 注入：容量 / 保留数量都从这里读。
         logs.prefs = prefs
         projects.prefs = prefs
+        projects.refreshAppNames()
 
         run = RunController(
             prefs: prefs,
@@ -289,6 +290,12 @@ final class AppState {
         let resolved = prefs.resolvedLanguage
         Localization.setCurrent(resolved)
         language = resolved
+        projects.refreshAppNames()
+    }
+
+    func setShowsAppName(_ shows: Bool) {
+        prefs.showAppName = shows
+        projects.refreshAppNames()
     }
 
     /// 开关状态行的 Git branch 显示。

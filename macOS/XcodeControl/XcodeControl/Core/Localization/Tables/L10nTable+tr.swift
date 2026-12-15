@@ -153,6 +153,7 @@ extension L10nTable {
         "开机自启动": "Girişte Başlat",
         "启动时显示浮窗": "Açılışta paneli göster",
         "启动时打开设置": "Açılışta ayarları aç",
+        "优先显示应用名": "Uygulama adlarını tercih et",
         "显示 Git 分支": "Git dalını göster",
         "失焦时降低不透明度": "Etkin değilken soluklaştır",
         "不透明度": "Opaklık",

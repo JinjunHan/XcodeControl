@@ -117,11 +117,12 @@ struct ProjectSubmenu: View {
     }
 
     private func projectMenuTitle(_ project: XcodeProject) -> String {
+        let title = state.projects.displayName(for: project)
         guard let metadata = state.projects.gitMetadata(for: project) else {
-            return project.name
+            return title
         }
         let worktree = metadata.isLinkedWorktree ? " · \(L10n.t("worktree"))" : ""
-        return "\(project.name) [\(metadata.reference)\(worktree)]"
+        return "\(title) [\(metadata.reference)\(worktree)]"
     }
 
     private func schemeItem(_ scheme: String) -> some View {

@@ -60,6 +60,7 @@ final class Preferences {
         self.dimmedOpacity = defaults.object(forKey: DefaultsKey.dimmedOpacity) as? Double ?? 0.92
         self.showPanelOnLaunch = defaults.object(forKey: DefaultsKey.showPanelOnLaunch) as? Bool ?? true
         self.showSettingsOnLaunch = defaults.object(forKey: DefaultsKey.showSettingsOnLaunch) as? Bool ?? false
+        self.showAppName = defaults.object(forKey: DefaultsKey.showAppName) as? Bool ?? true
         self.showGitBranch = defaults.object(forKey: DefaultsKey.showGitBranch) as? Bool ?? true
         self.logCapacity = defaults.object(forKey: DefaultsKey.logCapacity) as? Int ?? 5000
         self.autoExpandLogOnFailure = defaults.object(forKey: DefaultsKey.autoExpandLogOnFailure) as? Bool ?? true
@@ -209,6 +210,10 @@ final class Preferences {
     /// 启动应用时是否自动打开设置窗口。
     var showSettingsOnLaunch: Bool {
         didSet { defaults.set(showSettingsOnLaunch, forKey: DefaultsKey.showSettingsOnLaunch) }
+    }
+
+    var showAppName: Bool {
+        didSet { defaults.set(showAppName, forKey: DefaultsKey.showAppName) }
     }
 
     /// 状态行是否显示当前 Git branch（也就是分支切换入口）。

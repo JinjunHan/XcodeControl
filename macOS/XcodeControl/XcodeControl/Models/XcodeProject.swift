@@ -32,8 +32,10 @@ struct XcodeProject: Codable, Identifiable, Hashable {
     }
 
     let id: UUID
-    /// 显示名，取自包名去掉后缀，如 `App.xcworkspace` → `App`
+    /// 工程名，取自包名去掉后缀，如 `App.xcworkspace` → `App`
     var name: String
+    /// 与上次选择的 Scheme / Configuration 一起保存。旧记录没有此字段时自动补读。
+    var cachedAppName: AppNameRecord?
     /// security-scoped bookmark
     var bookmark: Data
     /// 最近一次成功解析出的路径，用于列表中展示父目录、以及 bookmark 失效时的兜底
@@ -71,6 +73,12 @@ struct XcodeProject: Codable, Identifiable, Hashable {
         let parent = (lastKnownPath as NSString).deletingLastPathComponent
         return (parent as NSString).abbreviatingWithTildeInPath
     }
+}
+
+struct AppNameRecord: Codable, Hashable {
+    let name: String
+    let language: String
+    let modificationDates: [String: Date]
 }
 
 /// `xcodebuild -list -json` 的解析结果。

@@ -153,6 +153,7 @@ extension L10nTable {
         "开机自启动": "Ouvrir à la session",
         "启动时显示浮窗": "Afficher le panneau au démarrage",
         "启动时打开设置": "Ouvrir les réglages au démarrage",
+        "优先显示应用名": "Privilégier les noms des apps",
         "显示 Git 分支": "Afficher la branche Git",
         "失焦时降低不透明度": "Atténuer quand inactif",
         "不透明度": "Opacité",

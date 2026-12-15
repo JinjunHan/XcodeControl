@@ -240,6 +240,7 @@ final class RunController {
             return
         }
         activeBundleID = settings.bundleIdentifier
+        projects.recordBuiltAppName(for: project, product: settings.productPath)
 
         guard !userCancelled, !Task.isCancelled else {
             bootTask?.cancel()

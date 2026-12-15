@@ -31,6 +31,7 @@ struct ProjectMenuView: View {
                             ForEach(projects.items) { project in
                                 ProjectRow(
                                     project: project,
+                                    title: projects.displayName(for: project),
                                     icon: projects.icons[project.id],
                                     gitMetadata: projects.gitMetadata(for: project),
                                     isSelected: project.id == projects.current?.id,
@@ -133,6 +134,7 @@ struct ProjectMenuView: View {
 private struct ProjectRow: View {
 
     let project: XcodeProject
+    let title: String
     let icon: NSImage?
     let gitMetadata: GitProjectMetadata?
     let isSelected: Bool
@@ -149,7 +151,7 @@ private struct ProjectRow: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(project.name)
+                        Text(title)
                             .font(Theme.Font.secondary)
                             .foregroundStyle(
                                 isMissing ? Theme.Palette.textDisabled : Theme.Palette.textPrimary

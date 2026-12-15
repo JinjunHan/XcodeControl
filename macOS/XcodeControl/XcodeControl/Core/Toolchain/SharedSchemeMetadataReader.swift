@@ -48,7 +48,7 @@ enum SharedSchemeMetadataReader {
             .map { $0.deletingPathExtension().lastPathComponent }
     }
 
-    private static func projectBundles(
+    static func projectBundles(
         referencedBy url: URL,
         kind: XcodeProject.Kind
     ) -> [URL] {
@@ -67,10 +67,9 @@ enum SharedSchemeMetadataReader {
         }
     }
 
-    private static func projectMetadata(in projectURL: URL) -> (
-        configurations: Set<String>,
-        targets: Set<String>
-    ) {
+    static func projectContents(in projectURL: URL) -> (
+        project: [String: Any], objects: [String: Any]
+    )? {
         let pbxproj = projectURL.appendingPathComponent("project.pbxproj")
         guard let data = try? Data(contentsOf: pbxproj),
               let root = try? PropertyListSerialization.propertyList(from: data, format: nil),
@@ -78,8 +77,15 @@ enum SharedSchemeMetadataReader {
               let objects = plist["objects"] as? [String: Any],
               let rootID = plist["rootObject"] as? String,
               let project = objects[rootID] as? [String: Any]
-        else { return ([], []) }
+        else { return nil }
+        return (project, objects)
+    }
 
+    private static func projectMetadata(in projectURL: URL) -> (
+        configurations: Set<String>,
+        targets: Set<String>
+    ) {
+        guard let (project, objects) = projectContents(in: projectURL) else { return ([], []) }
         var configurations = Set<String>()
         if let listID = project["buildConfigurationList"] as? String,
            let list = objects[listID] as? [String: Any],

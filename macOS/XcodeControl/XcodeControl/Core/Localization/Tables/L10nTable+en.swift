@@ -159,6 +159,7 @@ extension L10nTable {
         "开机自启动": "Launch at Login",
         "启动时显示浮窗": "Show panel at launch",
         "启动时打开设置": "Open Settings at launch",
+        "优先显示应用名": "Prefer app names",
         "显示 Git 分支": "Show Git branch",
         "失焦时降低不透明度": "Dim when inactive",
         "不透明度": "Opacity",

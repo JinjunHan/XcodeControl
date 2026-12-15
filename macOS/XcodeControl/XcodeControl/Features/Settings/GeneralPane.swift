@@ -76,6 +76,11 @@ struct GeneralPane: View {
             }
 
             Section(L10n.t("浮窗")) {
+                Toggle(L10n.t("优先显示应用名"), isOn: Binding(
+                    get: { prefs.showAppName },
+                    set: { state.setShowsAppName($0) }
+                ))
+
                 Toggle(L10n.t("显示 Git 分支"), isOn: Binding(
                     get: { prefs.showGitBranch },
                     set: { state.setShowsGitBranch($0) }

@@ -105,7 +105,7 @@ struct FloatingRootView: View {
     private var main: some View {
         VStack(spacing: 0) {
             ContextBar(
-                projectName: state.projects.current?.name ?? L10n.t("未选择项目"),
+                projectName: state.projects.currentDisplayName ?? L10n.t("未选择项目"),
                 projectIcon: state.projects.current.flatMap { state.projects.icons[$0.id] },
                 schemeName: state.projects.selectedScheme,
                 configuration: state.projects.selectedConfiguration,
