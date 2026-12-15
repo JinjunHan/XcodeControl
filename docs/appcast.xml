@@ -3,6 +3,16 @@
     <channel>
         <title>XcodeControl</title>
         <item>
+            <title>1.0.9</title>
+            <pubDate>Tue, 15 Dec 2026 14:50:10 +0800</pubDate>
+            <link>https://github.com/JinjunHan/XcodeControl</link>
+            <sparkle:version>10</sparkle:version>
+            <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://jinjunhan.github.io/XcodeControl/XcodeControl-1.0.9.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/JinjunHan/XcodeControl/releases/download/v1.0.9/XcodeControl-1.0.9.dmg" length="6696712" type="application/octet-stream" sparkle:edSignature="TSooBq0raAyfFX0Pq7RIZ5D/vUAOgFxajRVwr0ozZdUou5dsnfStli7laaI9/cKbSLAhh4A5zkn3xuwUFe8cBA=="/>
+        </item>
+        <item>
             <title>1.0.8</title>
             <pubDate>Thu, 10 Dec 2026 11:23:54 +0800</pubDate>
             <link>https://github.com/JinjunHan/XcodeControl</link>

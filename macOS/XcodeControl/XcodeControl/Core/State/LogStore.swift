@@ -5,6 +5,75 @@
 
 import Foundation
 import Observation
+import os
+
+/// 索引始终按时间顺序排列，写满后只覆盖一格。
+struct LogBuffer: RandomAccessCollection {
+    private var lines: [LogEntry] = []
+    private var head = 0
+    private var limit = 0
+    init(lines: [LogEntry] = []) {
+        self.lines = lines
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { lines.count }
+
+    subscript(index: Int) -> LogEntry {
+        lines[(head + index) % lines.count]
+    }
+
+    mutating func append(_ line: LogEntry, capacity: Int) {
+        if limit != capacity {
+            lines = Array(suffix(capacity - 1))
+            head = 0
+            limit = capacity
+        }
+        if lines.count < limit {
+            lines.append(line)
+        } else {
+            lines[head] = line
+            head = (head + 1) % limit
+        }
+    }
+
+    mutating func removeAll(keepingCapacity: Bool = false) {
+        lines.removeAll(keepingCapacity: keepingCapacity)
+        head = 0
+    }
+}
+
+/// 两个管道并发来行。每批只调度一次主线程，退出时主动排空以免漏掉最后的错误。
+final class LogBatch: Sendable {
+    typealias Line = (String, StreamKind)
+    private let pending = OSAllocatedUnfairLock(initialState: [Line]())
+    private let deliver: @MainActor @Sendable ([Line]) -> Void
+
+    init(deliver: @escaping @MainActor @Sendable ([Line]) -> Void) {
+        self.deliver = deliver
+    }
+
+    func append(_ line: String, _ kind: StreamKind) {
+        let first = pending.withLock {
+            $0.append((line, kind))
+            return $0.count == 1
+        }
+        if first {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(32))
+                flush()
+            }
+        }
+    }
+
+    @MainActor func flush() {
+        let batch = pending.withLock { lines in
+            defer { lines = [] }
+            return lines
+        }
+        if !batch.isEmpty { deliver(batch) }
+    }
+}
 
 /// 日志缓冲：环形缓冲，超出容量的最旧行被丢弃，
 /// 避免长时间运行导致的内存增长。容量由设置页可调。
@@ -22,7 +91,7 @@ final class LogStore {
         max(100, prefs?.logCapacity ?? Self.defaultCapacity)
     }
 
-    private(set) var entries: [LogEntry] = []
+    private(set) var entries = LogBuffer()
 
     /// 当前这一轮运行的标识，`BuildFailure.fullLogRef` 指向它
     private(set) var currentRunID = UUID()
@@ -33,10 +102,10 @@ final class LogStore {
     var filterText: String = ""
     var autoScroll: Bool = true
 
-    var filteredEntries: [LogEntry] {
+    var filteredEntries: LogBuffer {
         let keyword = filterText.trimmingCharacters(in: .whitespaces)
         guard !keyword.isEmpty else { return entries }
-        return entries.filter { $0.text.localizedCaseInsensitiveContains(keyword) }
+        return LogBuffer(lines: entries.filter { $0.text.localizedCaseInsensitiveContains(keyword) })
     }
 
     var firstError: LogParser.Diagnostic? {
@@ -57,11 +126,7 @@ final class LogStore {
 
     func append(_ text: String, level: LogEntry.Level = .output) {
         guard !text.isEmpty else { return }
-        entries.append(LogEntry(text: text, level: level))
-        let limit = capacity
-        if entries.count > limit {
-            entries.removeFirst(entries.count - limit)
-        }
+        entries.append(LogEntry(text: text, level: level), capacity: capacity)
     }
 
     func beginBuildRetry() {

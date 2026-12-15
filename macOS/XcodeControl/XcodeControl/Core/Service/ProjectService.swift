@@ -58,11 +58,13 @@ enum ProjectService {
 
     /// 拖放 / 打开面板用的路径展开：工程包原样返回；项目文件夹优先 `normalize`，
     /// 否则按广度扫描收一批工程（例如拖入包含多个 App 的父目录）。
-    static func expandDroppedURLs(_ urls: [URL]) -> [URL] {
+    @concurrent
+    static func expandDroppedURLs(_ urls: [URL]) async -> [URL] {
         var result: [URL] = []
         var seen = Set<String>()
 
         for url in urls {
+            if Task.isCancelled { return [] }
             let candidates: [URL]
             let ext = url.pathExtension
             if ext == "xcodeproj" || ext == "xcworkspace" {
@@ -70,7 +72,7 @@ enum ProjectService {
             } else if let normalized = try? normalize(url).url {
                 candidates = [normalized]
             } else {
-                candidates = discoverProjects(under: url)
+                candidates = await discoverProjects(under: url)
             }
 
             for candidate in candidates {
@@ -93,13 +95,14 @@ enum ProjectService {
     /// 同一目录下若同时存在同名 `.xcworkspace` 与 `.xcodeproj`（典型 CocoaPods），
     /// 只收 workspace。跳过 `Pods/`、`_Pods/` 等目录；工程名是 `Pods` /
     /// `_Pods` / 以 `_Pods` 结尾的也不收。
+    @concurrent
     static func discoverProjects(
         under root: URL,
         maximumDirectories: Int? = nil
-    ) -> [URL] {
+    ) async -> [URL] {
         let fm = FileManager.default
         let skipDirectoryNames: Set<String> = [
-            "Pods", "_Pods", "Carthage", "DerivedData", ".build", "build",
+            "Pods", "_Pods", "Carthage", "DerivedData", ManagedDerivedData.namespace, ".build", "build",
             "node_modules", ".git", ".svn", ".hg", "xcuserdata",
         ]
 
@@ -131,7 +134,7 @@ enum ProjectService {
 
             guard let children = try? fm.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: [.isDirectoryKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
@@ -141,7 +144,10 @@ enum ProjectService {
 
             for child in children {
                 let name = child.lastPathComponent
-                if skipDirectoryNames.contains(name) { continue }
+                if Task.isCancelled { return [] }
+                guard !skipDirectoryNames.contains(name),
+                      let attrs = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      attrs.isDirectory == true, attrs.isSymbolicLink == false else { continue }
 
                 switch child.pathExtension {
                 case "xcworkspace":
@@ -153,11 +159,7 @@ enum ProjectService {
                         projects.append(child)
                     }
                 default:
-                    var isDirectory: ObjCBool = false
-                    if fm.fileExists(atPath: child.path, isDirectory: &isDirectory),
-                       isDirectory.boolValue {
-                        subdirs.append(child)
-                    }
+                    subdirs.append(child)
                 }
             }
 
@@ -196,6 +198,7 @@ enum ProjectService {
     /// CocoaPods 会为 `Pods/` 下每个 target 自动生成 Scheme，
     /// `xcodebuild -list` 对 workspace 会全部列出；这里按 Pods 工程里的
     /// target 名（以及磁盘上的 `.xcscheme`）把它们剔掉，避免污染主 App 列表。
+    @concurrent
     static func loadInfo(url: URL, kind: XcodeProject.Kind) async throws -> ProjectInfo {
         var info = try await XcodebuildAdapter.listProject(at: url, kind: kind)
         info.schemes = excludingPodsSchemes(info.schemes, adjacentTo: url)
@@ -240,7 +243,7 @@ enum ProjectService {
         let fm = FileManager.default
         let top = (try? fm.contentsOfDirectory(
             at: podsDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         )) ?? []
 
@@ -350,7 +353,7 @@ enum ProjectService {
     /// 应用自己管理的 DerivedData 目录，避免与 Xcode 正在进行的构建争抢同一份缓存。
     /// - Parameter root: 自定义根目录；`nil` 时用 `defaultCustomDerivedDataRoot`。
     static func derivedDataPath(for project: URL, root: URL? = nil) -> URL {
-        let base = root ?? defaultCustomDerivedDataRoot
+        let base = root ?? ManagedDerivedData.root(in: defaultCustomDerivedDataRoot)
         // 用路径的稳定摘要做目录名，避免同名工程互相覆盖。
         // 绝不能用 String.hashValue：Swift 4.2 起每次进程启动会重新随机化，
         // 会导致每次启动新建一份 DerivedData，同时产物路径缓存仍指向旧目录里的 .app，

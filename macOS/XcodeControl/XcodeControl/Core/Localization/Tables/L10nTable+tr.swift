@@ -220,8 +220,10 @@ extension L10nTable {
         "超过 %d 天未构建": "%d günden uzun süredir derlenmedi",
         "依据缓存里记录的工程路径判定；路径已不存在即回收。判不出归属的目录会跳过。":
             "Her önbellekte kayıtlı proje yoluna göre karar verilir; yol artık yoksa geri kazanılır. Sahipliği belirlenemeyen dizinler atlanır.",
-        "自定义目录由本应用管理，可精确判定归属；不属于任何已托管工程的目录即回收。":
-            "Özel dizin bu uygulama tarafından yönetildiğinden sahiplik tam olarak belirlenir; yönetilen hiçbir projeye ait olmayan dizinler geri kazanılır.",
+        "只清理带有 XcodeControl 标记的缓存。其他文件和旧版缓存会保留。":
+            "Yalnızca XcodeControl tarafından işaretlenen önbellekler temizlenir. Diğer dosyalar ve eski önbellekler korunur.",
+        "无法确定要运行的应用，请检查 Scheme 的运行目标。":
+            "Çalıştırılacak uygulama belirlenemedi. Şemadaki çalıştırma hedefini kontrol edin.",
         "没有可回收的 Derived Data": "Geri kazanılacak Derived Data yok",
         "所有缓存都属于仍在使用的工程。": "Tüm önbellekler hâlâ kullanılan projelere ait.",
         "回收 %d 份 Derived Data？": "%d Derived Data önbelleği geri kazanılsın mı?",

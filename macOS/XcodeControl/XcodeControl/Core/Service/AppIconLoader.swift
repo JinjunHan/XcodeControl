@@ -13,7 +13,7 @@ import Foundation
 enum AppIconLoader {
 
     private static let skipDirectoryNames: Set<String> = [
-        "Pods", "_Pods", "Carthage", "DerivedData", ".build", "build",
+        "Pods", "_Pods", "Carthage", "DerivedData", ManagedDerivedData.namespace, ".build", "build",
         "node_modules", ".git", ".svn", ".hg", "xcuserdata",
     ]
 
@@ -41,13 +41,15 @@ enum AppIconLoader {
 
             guard let children = try? fm.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: [.isDirectoryKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
             for child in children {
                 let name = child.lastPathComponent
-                if skipDirectoryNames.contains(name) { continue }
+                guard !skipDirectoryNames.contains(name),
+                      let attrs = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      attrs.isDirectory == true, attrs.isSymbolicLink == false else { continue }
 
                 if name.hasSuffix(".appiconset") {
                     guard let image = bestFile(inAppIconSet: child) else { continue }
@@ -66,11 +68,7 @@ enum AppIconLoader {
                     continue
                 }
 
-                var isDirectory: ObjCBool = false
-                if fm.fileExists(atPath: child.path, isDirectory: &isDirectory),
-                   isDirectory.boolValue {
-                    queue.append(child)
-                }
+                queue.append(child)
             }
         }
 

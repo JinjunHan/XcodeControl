@@ -5,32 +5,40 @@
 
 import AppKit
 import UserNotifications
+import Observation
 
 /// 构建结果通知。
 ///
 /// 权限**不在启动时申请**——没开通知的用户不该一上来就被弹权限框。
 /// 只有用户在设置页第一次打开任一通知开关时才 requestAuthorization。
 @MainActor
+@Observable
 final class NotificationService {
 
-    private var didRequestAuthorization = false
-    private var isAuthorized = false
+    private(set) var isAuthorized = false
+    private let status: () async -> UNAuthorizationStatus
+    private let request: () async throws -> Bool
 
-    /// 用户打开开关时调用。已申请过则直接返回缓存结果。
-    ///
-    /// 返回值用于设置页：被拒时把开关拨回去并提示去系统设置里开，
-    /// 否则开关看起来是开的但永远不响。
+    init(
+        status: @escaping () async -> UNAuthorizationStatus = {
+            await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        },
+        request: @escaping () async throws -> Bool = {
+            try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        }
+    ) {
+        self.status = status
+        self.request = request
+    }
+
+    /// 从系统设置返回后重新读取权限。只有主动打开开关时才触发系统询问。
     @discardableResult
-    func requestAuthorizationIfNeeded() async -> Bool {
-        if didRequestAuthorization { return isAuthorized }
-        didRequestAuthorization = true
-
-        let center = UNUserNotificationCenter.current()
-        do {
-            isAuthorized = try await center.requestAuthorization(options: [.alert, .sound])
-        } catch {
-            // 常见成因是 app 未签名或 bundle id 无效——此时通知不可用但不该崩
-            isAuthorized = false
+    func refreshAuthorization(requestIfNeeded: Bool = false) async -> Bool {
+        let current = await status()
+        if current == .notDetermined && requestIfNeeded {
+            isAuthorized = (try? await request()) == true
+        } else {
+            isAuthorized = current == .authorized || current == .provisional
         }
         return isAuthorized
     }
@@ -73,6 +81,12 @@ final class NotificationService {
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        Task {
+            guard await refreshAuthorization() else {
+                if playSound { playSoundOnly() }
+                return
+            }
+            try? await UNUserNotificationCenter.current().add(request)
+        }
     }
 }

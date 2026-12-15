@@ -17,39 +17,19 @@ enum SwiftPackageService {
         var sourcePackagesURL: URL?
     }
 
-    /// Xcode 把锁定文件放在工程/工作区内部。workspace 还可能引用同目录下的
-    /// xcodeproj，因此直达路径不存在时再做一次有边界的同目录探测。
+    /// 单工程不借用相邻工程的锁文件。Workspace 只接受唯一、确实被引用的候选。
     static func packageResolvedURL(project: URL, kind: XcodeProject.Kind) -> URL? {
-        let direct = project
-            .appendingPathComponent("xcshareddata", isDirectory: true)
-            .appendingPathComponent("swiftpm", isDirectory: true)
-            .appendingPathComponent("Package.resolved")
-        let projectDirect = project
-            .appendingPathComponent("project.xcworkspace", isDirectory: true)
-            .appendingPathComponent("xcshareddata", isDirectory: true)
-            .appendingPathComponent("swiftpm", isDirectory: true)
-            .appendingPathComponent("Package.resolved")
-
-        let candidates = kind == .project ? [projectDirect, direct] : [direct, projectDirect]
-        if let existing = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            return existing
+        func lockFile(in container: URL) -> URL? {
+            let file = container.appendingPathComponent("xcshareddata/swiftpm/Package.resolved")
+            return FileManager.default.fileExists(atPath: file.path) ? file : nil
         }
-
-        let parent = project.deletingLastPathComponent()
-        let siblings = (try? FileManager.default.contentsOfDirectory(
-            at: parent,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        for sibling in siblings where sibling.pathExtension == "xcodeproj" {
-            let resolved = sibling
-                .appendingPathComponent("project.xcworkspace", isDirectory: true)
-                .appendingPathComponent("xcshareddata", isDirectory: true)
-                .appendingPathComponent("swiftpm", isDirectory: true)
-                .appendingPathComponent("Package.resolved")
-            if FileManager.default.fileExists(atPath: resolved.path) { return resolved }
+        if kind == .project {
+            return lockFile(in: project.appendingPathComponent("project.xcworkspace")) ?? lockFile(in: project)
         }
-        return nil
+        if let file = lockFile(in: project) { return file }
+        let files = SharedSchemeMetadataReader.projectBundles(referencedBy: project, kind: kind)
+            .compactMap { packageResolvedURL(project: $0, kind: .project) }
+        return files.count == 1 ? files[0] : nil
     }
 
     /// 返回当前配置真正会使用的 SourcePackages 目录。
@@ -62,6 +42,7 @@ enum SwiftPackageService {
         defaultDerivedDataRoot: URL
     ) -> URL? {
         if let configuredDerivedDataPath {
+            guard ManagedDerivedData.owner(of: configuredDerivedDataPath) == project.path else { return nil }
             return configuredDerivedDataPath.appendingPathComponent("SourcePackages", isDirectory: true)
         }
 
@@ -96,6 +77,10 @@ enum SwiftPackageService {
 
         return await Task.detached(priority: .utility) {
             let fm = FileManager.default
+            guard ManagedDerivedData.isDirectory(sourcePackagesURL),
+                  ManagedDerivedData.isDirectory(sourcePackagesURL.deletingLastPathComponent()) else {
+                return CacheRemovalResult(itemCount: 0, bytes: 0, sourcePackagesURL: nil)
+            }
             let names = ["artifacts", "checkouts", "repositories", "workspace-state.json"]
             var count = 0
             var bytes: UInt64 = 0

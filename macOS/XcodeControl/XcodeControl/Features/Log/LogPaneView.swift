@@ -88,7 +88,7 @@ struct LogPaneView: View {
                     .padding(.vertical, 4)
                 }
                 .frame(height: Theme.Metrics.logPaneHeight)
-                .onChange(of: logs.entries.count) { _, _ in
+                .onChange(of: logs.entries.last?.id) { _, _ in
                     guard logs.autoScroll else { return }
                     proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
                 }

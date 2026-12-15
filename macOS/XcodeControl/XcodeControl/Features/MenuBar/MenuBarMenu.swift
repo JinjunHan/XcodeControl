@@ -28,6 +28,7 @@ struct MenuBarMenu: View {
             state.showFloatingPanel()
             state.run.primaryAction()
         }
+        .disabled(!state.run.canStart)
 
         Button(L10n.t("停止")) {
             state.run.stopAction()

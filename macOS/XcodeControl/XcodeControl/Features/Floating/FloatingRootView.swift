@@ -134,6 +134,7 @@ struct FloatingRootView: View {
                 } cleanAction: {
                     state.run.primaryAction(clean: true)
                 }
+                .disabled(!state.run.canStart)
 
                 StopButton(phase: state.run.phase) {
                     state.run.stopAction()

@@ -14,7 +14,8 @@ struct ProjectPane: View {
 
     @Environment(AppState.self) private var state
     @State private var scanSummary: String?
-    @State private var isScanning = false
+    @State private var scanTask: Task<Void, Never>?
+    private var isScanning: Bool { scanTask != nil }
     @State private var isSyncingWorktrees = false
     @State private var confirmClear = false
     @State private var isDropTargeted = false
@@ -39,6 +40,7 @@ struct ProjectPane: View {
         // 不用 alternatesRowBackgrounds：交替底色会铺满整个列表高度，
         // 只有一两个项目时剩余空间被画成一排「空行」，像是加载失败。
         .listStyle(.inset)
+        .onDisappear { scanTask?.cancel() }
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack(spacing: 8) {
                 Text(L10n.t("项目列表"))
@@ -50,6 +52,9 @@ struct ProjectPane: View {
                 Spacer(minLength: 4)
                 if isScanning || isSyncingWorktrees {
                     ProgressView().controlSize(.small)
+                    if isScanning {
+                        Button(L10n.t("取消")) { scanTask?.cancel() }
+                    }
                 }
                 Button(action: presentAddPanel) {
                     Label(L10n.t("添加项目…"), systemImage: "plus")
@@ -252,12 +257,12 @@ struct ProjectPane: View {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return }
         Task {
+            var urls = panel.urls
             var added = 0
-            for url in panel.urls {
-                if await state.projects.add(url: url, makeCurrent: state.projects.current == nil) {
-                    added += 1
-                }
+            if state.projects.current == nil, !urls.isEmpty {
+                if await state.projects.add(url: urls.removeFirst(), makeCurrent: true) { added += 1 }
             }
+            added += await state.projects.addBatch(urls).added
             scanSummary = added > 0
                 ? L10n.t("已添加 %d 个项目。", added)
                 : L10n.t("没有新项目加入（可能已在列表中）。")
@@ -274,11 +279,11 @@ struct ProjectPane: View {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let root = panel.url else { return }
 
-        isScanning = true
         scanSummary = nil
-        Task {
+        scanTask = Task {
+            defer { scanTask = nil }
             let result = await state.projects.addDiscovered(under: root)
-            isScanning = false
+            guard !Task.isCancelled else { return }
             if result.added == 0 && result.skipped == 0 {
                 scanSummary = L10n.t("未在该目录下发现可导入的工程。")
             } else {

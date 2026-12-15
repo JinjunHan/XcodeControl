@@ -48,6 +48,53 @@ enum SharedSchemeMetadataReader {
             .map { $0.deletingPathExtension().lastPathComponent }
     }
 
+    struct LaunchTarget {
+        let id: String?
+        let name: String?
+        let project: URL?
+
+        func matches(name: String?, projectPath: String?, id: String? = nil) -> Bool {
+            if let project, let projectPath,
+               FilePathIdentity.canonical(project.path) != FilePathIdentity.canonical(projectPath) {
+                return false
+            }
+            if let id, let expected = self.id { return id == expected }
+            return self.name != nil && self.name == name
+        }
+    }
+
+    /// 优先使用 LaunchAction。BuildAction 可以同时包含多个 App，顺序不表示启动顺序。
+    static func launchTarget(
+        scheme: String, containers: [URL], track: (URL) -> Void = { _ in }
+    ) -> LaunchTarget? {
+        guard !scheme.contains("/") else { return nil }
+        for container in containers {
+            let file = container.appendingPathComponent("xcshareddata/xcschemes/\(scheme).xcscheme")
+            track(file)
+            guard let data = try? Data(contentsOf: file),
+                  let xml = try? XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever),
+                  let node = try? xml.nodes(forXPath: "//LaunchAction/BuildableProductRunnable/BuildableReference").first as? XMLElement
+            else { continue }
+            let id = node.attribute(forName: "BlueprintIdentifier")?.stringValue
+            var name = node.attribute(forName: "BlueprintName")?.stringValue
+            var project: URL?
+            if let ref = node.attribute(forName: "ReferencedContainer")?.stringValue,
+               ref.hasPrefix("container:"), ref.hasSuffix(".xcodeproj") {
+                let path = String(ref.dropFirst("container:".count))
+                let resolved = URL(fileURLWithPath: path, relativeTo: container.deletingLastPathComponent())
+                project = resolved.standardizedFileURL
+            } else if container.pathExtension == "xcodeproj" {
+                project = container
+            }
+            if let id, let project, let contents = projectContents(in: project),
+               let target = contents.objects[id] as? [String: Any] {
+                name = target["name"] as? String ?? name
+            }
+            return LaunchTarget(id: id, name: name, project: project)
+        }
+        return nil
+    }
+
     static func projectBundles(
         referencedBy url: URL,
         kind: XcodeProject.Kind

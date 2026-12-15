@@ -6,12 +6,31 @@
 import Foundation
 import os
 
+@MainActor
+protocol RunBuilding {
+    func build(
+        _ request: XcodebuildAdapter.BuildRequest,
+        onStart: (RunningProcess) -> Void,
+        onLine: @escaping @Sendable (String, StreamKind) -> Void
+    ) async throws -> BuildService.BuildOutcome
+
+    func settingsAfterBuild(_ request: XcodebuildAdapter.BuildRequest) async throws -> ResolvedBuildSettings
+}
+
 /// 构建与产物定位。把 Adapter 的流式接口包装成 async，并负责构建设置缓存。
-struct BuildService {
+struct BuildService: RunBuilding {
 
     private let cache = BuildSettingsCache()
 
     // MARK: - 构建设置
+
+    func settingsAfterBuild(_ request: XcodebuildAdapter.BuildRequest) async throws -> ResolvedBuildSettings {
+        try await resolveSettings(
+            project: request.project, kind: request.kind, scheme: request.scheme,
+            configuration: request.configuration, destination: request.destination,
+            derivedDataPath: request.derivedDataPath, ignoreCache: true
+        )
+    }
 
     /// 取产物路径与 bundle id。这条命令本身耗时 1–3 秒，因此按
     /// (项目路径, scheme, configuration, 平台, derivedDataPath) 缓存，工程文件 mtime 变化时失效。
@@ -75,9 +94,10 @@ struct BuildService {
     }
 
     /// 流式执行构建。`onStart` 交出句柄以便取消，`onLine` 逐行回调原始输出。
+    @MainActor
     func build(
         _ request: XcodebuildAdapter.BuildRequest,
-        onStart: @escaping @Sendable (RunningProcess) -> Void,
+        onStart: (RunningProcess) -> Void,
         onLine: @escaping @Sendable (String, StreamKind) -> Void
     ) async throws -> BuildOutcome {
 
@@ -99,8 +119,6 @@ struct BuildService {
         onStart(handle)
 
         let code = await handle.waitUntilExit()
-        // 给 readabilityHandler 消费残余输出的时间，确保错误行不丢
-        try? await Task.sleep(nanoseconds: 60_000_000)
 
         if code == 0 { return .succeeded }
         // SIGINT / SIGKILL 导致的退出码：128+2 = 130，128+9 = 137，Process 也可能报负值

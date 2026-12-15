@@ -20,6 +20,10 @@ final class DeviceStore {
     var selectedID: String?
     var searchText: String = ""
 
+    init(destinations: [RunDestination] = []) {
+        self.destinations = destinations
+    }
+
     var selected: RunDestination? {
         guard let selectedID else { return nil }
         return destinations.first { $0.id == selectedID }

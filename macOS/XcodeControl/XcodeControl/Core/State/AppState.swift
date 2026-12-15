@@ -28,12 +28,11 @@ final class AppState {
     /// 切换项目的异步任务挂在 AppState 上，而不是 View 的 `Task {}`。
     /// 菜单栏点选后 NSMenu 会立刻拆掉子树，View 作用域里的 Task 会被取消，
     /// `xcodebuild -list` 还没回来 Scheme 就停在上一个工程——这是菜单栏特有的坑。
-    @ObservationIgnored
     private var projectSwitchTask: Task<Void, Never>?
+    private var projectSwitchID = UUID()
     /// 分支面板关闭或重建不应中断已经发起的 Git 查询 / 切换。
     @ObservationIgnored
     private var gitBranchLoadTask: Task<Void, Never>?
-    @ObservationIgnored
     private var gitBranchSwitchTask: Task<Void, Never>?
     @ObservationIgnored
     private var gitBranchSwitchGeneration = 0
@@ -59,7 +58,6 @@ final class AppState {
 
     @ObservationIgnored
     private var didLoadWorkspace = false
-    @ObservationIgnored
     private var isLoadingWorkspace = false
 
     // MARK: - 浮层展开态
@@ -181,9 +179,7 @@ final class AppState {
                   self.gitBranchSwitchGeneration == generation
             else { return }
 
-            if activated {
-                self.devices.restoreSelection(self.projects.rememberedDestinationID)
-            } else if self.projects.currentGitReference != nil {
+            if !activated, self.projects.currentGitReference != nil {
                 self.recordGitErrorDetail()
                 self.openPanel = .gitBranch
             }
@@ -251,6 +247,7 @@ final class AppState {
         // 配置先于各 Store 注入：容量 / 保留数量都从这里读。
         logs.prefs = prefs
         projects.prefs = prefs
+        projects.onRestoreDestination = { [weak self] id in self?.devices.restoreSelection(id) }
         projects.refreshAppNames()
 
         run = RunController(
@@ -264,6 +261,11 @@ final class AppState {
         run.onFailure = { [weak self] in
             guard let self, self.prefs.autoExpandLogOnFailure else { return }
             self.isLogPaneExpanded = true
+        }
+        run.contextReady = { [weak self] in
+            guard let self else { return false }
+            return self.projectSwitchTask == nil && self.gitBranchSwitchTask == nil
+                && !self.isLoadingWorkspace && !self.isCleaningCaches && !self.packages.isWorking
         }
         run.onRunStarted = { [weak self] in
             self?.reapDerivedDataIfNeeded()
@@ -413,13 +415,13 @@ final class AppState {
         openPanel = .none
         packages.cancel(reset: true)
         await projects.open(url: url)
-        devices.restoreSelection(projects.rememberedDestinationID)
     }
 
     /// 拖入的工程包 / 项目文件夹：可多选；第一个激活为当前，其余只加入列表。
     @discardableResult
     func importDroppedURLs(_ urls: [URL]) async -> (added: Int, activated: Bool) {
-        let expanded = ProjectService.expandDroppedURLs(urls)
+        let expanded = await ProjectService.expandDroppedURLs(urls)
+        guard !Task.isCancelled else { return (0, false) }
         guard !expanded.isEmpty else {
             projects.failImport(L10n.t("未识别到 .xcodeproj / .xcworkspace"))
             openPanel = .none
@@ -427,19 +429,10 @@ final class AppState {
         }
 
         openPanel = .none
-        var added = 0
-        var pendingCurrent = true
-
-        for url in expanded {
-            let isNew = await projects.add(url: url, makeCurrent: pendingCurrent)
-            if pendingCurrent {
-                devices.restoreSelection(projects.rememberedDestinationID)
-                pendingCurrent = false
-            }
-            if isNew { added += 1 }
-        }
-
-        return (added, projects.current != nil)
+        packages.cancel(reset: true)
+        let first = await projects.add(url: expanded[0], makeCurrent: true)
+        let remaining = await projects.addBatch(Array(expanded.dropFirst()))
+        return (remaining.added + (first ? 1 : 0), projects.current != nil)
     }
 
     /// 切换当前项目。菜单栏请走同步入口 `selectProject(_:)`（内部自管 Task），
@@ -448,13 +441,15 @@ final class AppState {
         openPanel = .none
         packages.cancel(reset: true)
         projectSwitchTask?.cancel()
-        let targetID = project.id
+        let id = UUID()
+        projectSwitchID = id
         projectSwitchTask = Task { [weak self] in
-            guard let self else { return }
-            await self.projects.select(project)
+            guard let self, self.projectSwitchID == id else { return }
+            defer {
+                if self.projectSwitchID == id { self.projectSwitchTask = nil }
+            }
             guard !Task.isCancelled else { return }
-            guard self.projects.current?.id == targetID else { return }
-            self.devices.restoreSelection(self.projects.rememberedDestinationID)
+            await self.projects.select(project)
         }
     }
 
@@ -488,7 +483,7 @@ final class AppState {
     }
 
     func resolveSwiftPackages(useResolvedFileOnly: Bool) {
-        guard !run.phase.isWorking,
+        guard !run.phase.isWorking, !isCleaningCaches,
               let project = projects.current,
               let url = projects.currentURL,
               let scheme = projects.selectedScheme
@@ -516,7 +511,7 @@ final class AppState {
     }
 
     func clearSwiftPackageCache() {
-        guard !run.phase.isWorking,
+        guard !run.phase.isWorking, !isCleaningCaches,
               let project = projects.current,
               let url = projects.currentURL
         else { return }
@@ -544,6 +539,9 @@ final class AppState {
     }
 
     // MARK: - DerivedData 自动回收
+
+    var isCleaningCaches = false
+    var canCleanCaches: Bool { !isCleaningCaches && !run.phase.isWorking && !packages.isWorking }
 
     /// 回收任务的句柄。扫描是秒级 IO，必须能被下一次构建打断。
     @ObservationIgnored
@@ -574,8 +572,11 @@ final class AppState {
 
             // 构建期间绝不动手：默认模式下和 Xcode 共用同一份缓存，
             // 删到一半会让正在跑的构建失败。宁可等下一次机会。
-            guard !self.run.phase.isWorking else { return }
-
+            guard self.canCleanCaches, root == self.prefs.activeDerivedDataRoot,
+                  policy.currentProjectPath == self.projects.currentURL?.path,
+                  policy.knownProjectPaths == self.projects.items.map(\.lastKnownPath) else { return }
+            self.isCleaningCaches = true
+            defer { self.isCleaningCaches = false }
             let (count, bytes) = await DerivedDataReaper.remove(candidates)
             guard count > 0 else { return }
             self.logs.append(
@@ -642,6 +643,7 @@ final class AppState {
     }
 
     func shutdown() {
+        projects.flushAppNames()
         reapTask?.cancel()
         gitBranchLoadTask?.cancel()
         gitBranchSwitchTask?.cancel()

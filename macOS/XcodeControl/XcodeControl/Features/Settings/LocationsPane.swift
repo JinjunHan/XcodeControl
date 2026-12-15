@@ -57,8 +57,9 @@ struct LocationsPane: View {
                         }
 
                         Button(L10n.t("回收…"), action: confirmReap)
-                            .disabled(isReaping)
+                            .disabled(isReaping || !state.canCleanCaches)
                         Button(L10n.t("全部清除…"), action: confirmCleanDerivedData)
+                            .disabled(isReaping || !state.canCleanCaches)
                     }
                     .controlSize(.small)
                 }
@@ -323,13 +324,11 @@ struct LocationsPane: View {
         if state.prefs.derivedDataLocation == .default {
             return L10n.t("依据缓存里记录的工程路径判定；路径已不存在即回收。判不出归属的目录会跳过。")
         }
-        return L10n.t("自定义目录由本应用管理，可精确判定归属；不属于任何已托管工程的目录即回收。")
+        return L10n.t("只清理带有 XcodeControl 标记的缓存。其他文件和旧版缓存会保留。")
     }
 
     /// 先扫出候选、列清单给用户看，再删。
     ///
-    /// 和「全部清除」的区别正在这里：那个是无差别 `removeItem(root)`，
-    /// 默认模式下会把 Xcode 自身的索引和其他工程的缓存一起带走。
     private func confirmReap() {
         let prefs = state.prefs
         let root = prefs.activeDerivedDataRoot
@@ -345,7 +344,8 @@ struct LocationsPane: View {
             isReaping = true
             let candidates = await DerivedDataReaper.scan(root: root, policy: policy)
             isReaping = false
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, state.canCleanCaches, root == prefs.activeDerivedDataRoot,
+                  policy.currentProjectPath == state.projects.currentURL?.path else { return }
 
             guard !candidates.isEmpty else {
                 let alert = NSAlert()
@@ -369,7 +369,10 @@ struct LocationsPane: View {
             alert.addButton(withTitle: L10n.t("取消"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
 
+            guard state.canCleanCaches else { return }
+            state.isCleaningCaches = true
             let (count, bytes) = await DerivedDataReaper.remove(candidates)
+            state.isCleaningCaches = false
             state.logs.append(
                 L10n.t("已回收 %d 份无用的 Derived Data，释放 %@", count, DiskUsage.formatBytes(bytes)),
                 level: .note
@@ -460,7 +463,7 @@ struct LocationsPane: View {
                     """
             } else {
                 alert.informativeText = """
-                    将删除自定义 DerivedData 根目录下的所有构建产物：
+                    \(orphanFooter)
 
                     \(root.path)
 
@@ -473,8 +476,15 @@ struct LocationsPane: View {
             alert.addButton(withTitle: L10n.t("取消"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-            try? FileManager.default.removeItem(at: root)
-            derivedDataSize = DiskUsage.formatBytes(0)
+            guard state.canCleanCaches, root == prefs.activeDerivedDataRoot else { return }
+            state.isCleaningCaches = true
+            do {
+                try await DerivedDataReaper.clearAll(root: root, shared: isXcodeDefault)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+            state.isCleaningCaches = false
+            await refreshSizes()
         }
     }
 

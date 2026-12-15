@@ -67,7 +67,7 @@ final class Preferences {
 
         self.notifyOnSuccess = defaults.bool(forKey: DefaultsKey.notifyOnSuccess)
         self.soundOnSuccess = defaults.bool(forKey: DefaultsKey.soundOnSuccess)
-        self.notifyOnFailure = defaults.object(forKey: DefaultsKey.notifyOnFailure) as? Bool ?? true
+        self.notifyOnFailure = defaults.bool(forKey: DefaultsKey.notifyOnFailure)
         self.soundOnFailure = defaults.bool(forKey: DefaultsKey.soundOnFailure)
 
         self.hotKeysEnabled = defaults.object(forKey: DefaultsKey.hotKeysEnabled) as? Bool ?? true
@@ -108,8 +108,7 @@ final class Preferences {
         case .default:
             return nil
         case .custom:
-            let root = URL(fileURLWithPath: customDerivedDataRoot, isDirectory: true)
-            return ProjectService.derivedDataPath(for: project, root: root)
+            return ProjectService.derivedDataPath(for: project, root: activeDerivedDataRoot)
         }
     }
 
@@ -119,7 +118,7 @@ final class Preferences {
         case .default:
             return ProjectService.xcodeDefaultDerivedDataRoot
         case .custom:
-            return URL(fileURLWithPath: customDerivedDataRoot, isDirectory: true)
+            return ManagedDerivedData.root(in: URL(fileURLWithPath: customDerivedDataRoot, isDirectory: true))
         }
     }
 

@@ -38,10 +38,11 @@ enum DerivedDataReaper {
         let workspacePath: String?
         /// 能否确定这份缓存属于哪个工程。false 时删除决策只能靠时间，不能靠孤儿判定。
         let ownerKnown: Bool
+        let customOwner: String?
     }
 
     struct Policy {
-        /// 已托管工程的真实路径，用于在自定义根目录下反算目录名。
+        /// 用真实路径核对缓存标记，兼容指向同一工程的不同路径。
         var knownProjectPaths: [String] = []
         /// 当前工程的路径。它的缓存目录永远不参与回收（默认模式靠 info.plist 归属判定，
         /// 算不出哈希也不至于误删——绝不在受保护清单里用「根目录」凑数）。
@@ -64,10 +65,7 @@ enum DerivedDataReaper {
     /// `SDKStatCaches.noindex`、`CompilationCache.noindex` 都在此列。
     private static let sharedCacheSuffix = ".noindex"
 
-    /// 「这确实是一个 DerivedData 工程目录」的标志物。
-    ///
-    /// 自定义根目录是用户拿 NSOpenPanel 随便选的——万一选到「文稿」，没有这道闸门
-    /// 就会把用户的真实文件当候选删掉。宁可漏删也不能误删：一个都对不上就跳过。
+    /// 仅用于 Xcode 默认目录，自定义缓存必须另行验证归属。
     private static let markers = ["Build", "Index.noindex", "Logs", "info.plist", "SourcePackages"]
 
     /// 判断「最近有没有再构建」时参考的子目录，取其中最新的修改时间。
@@ -77,59 +75,47 @@ enum DerivedDataReaper {
     // MARK: - 扫描
 
     /// 列出根目录下所有可回收的目录。不做任何删除。
+    @concurrent
     static func scan(root: URL, policy: Policy) async -> [Candidate] {
-        await Task.detached(priority: .utility) {
-            scanSync(root: root, policy: policy)
-        }.value
+        scanSync(root: root, policy: policy)
     }
 
     nonisolated static func scanSync(root: URL, policy: Policy) -> [Candidate] {
         let fm = FileManager.default
-        guard let children = try? fm.contentsOfDirectory(
+        guard ManagedDerivedData.isDirectory(root),
+              let children = try? fm.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        // 自定义模式下目录名是我们自己用 djb2 算的（见 ProjectService.derivedDataPath），
-        // 可以精确反算——托管列表里每个工程对应哪个目录是确定的，对不上的就是孤儿。
-        // 默认模式下 Xcode 的哈希是私有算法，算不出来，只能读 info.plist 反查。
-        let expectedNames: Set<String>? = policy.sharesRootWithXcode ? nil : Set(
-            policy.knownProjectPaths.map {
-                ProjectService.derivedDataPath(for: URL(fileURLWithPath: $0), root: root).lastPathComponent
-            }
-        )
-
-        // 当前工程的缓存要保护起来。两种模式的识别方式不同：自定义模式能直接算出目录名；
-        // 默认模式算不出哈希，只能等下面读到 info.plist 时按 WorkspacePath 比对。
-        let currentProjectPath = policy.currentProjectPath.map {
-            URL(fileURLWithPath: $0).standardizedFileURL.path
-        }
-        let protectedName: String? = {
-            guard !policy.sharesRootWithXcode, let currentProjectPath else { return nil }
-            return ProjectService
-                .derivedDataPath(for: URL(fileURLWithPath: currentProjectPath), root: root)
-                .lastPathComponent
-        }()
-
+        let knownPaths = policy.sharesRootWithXcode ? [] : Set(policy.knownProjectPaths.map(FilePathIdentity.canonical))
+        let currentProjectPath = policy.currentProjectPath.map(FilePathIdentity.canonical)
         let now = Date()
         var result: [Candidate] = []
 
         for child in children {
+            if Task.isCancelled { return [] }
             let name = child.lastPathComponent
             guard name.hasSuffix(sharedCacheSuffix) == false else { continue }
-            guard (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
-            guard name != protectedName else { continue }
-            guard markers.contains(where: { fm.fileExists(atPath: child.appendingPathComponent($0).path) })
-            else { continue }
+            guard ManagedDerivedData.isDirectory(child) else { continue }
+            let customOwner: String?
+            if policy.sharesRootWithXcode {
+                guard markers.contains(where: { fm.fileExists(atPath: child.appendingPathComponent($0).path) })
+                else { continue }
+                customOwner = nil
+            } else {
+                guard let owner = ManagedDerivedData.owner(of: child) else { continue }
+                customOwner = owner
+            }
 
             let workspacePath = workspacePath(in: child)
             if let workspacePath, let currentProjectPath,
-               URL(fileURLWithPath: workspacePath).standardizedFileURL.path == currentProjectPath {
+               FilePathIdentity.canonical(workspacePath) == currentProjectPath {
                 continue
             }
             // 没有 info.plist 时按名字兜底认领当前工程（CLI 构建的目录就是这种）
-            if workspacePath == nil, let currentProjectName = policy.currentProjectName,
+            if policy.sharesRootWithXcode, workspacePath == nil, let currentProjectName = policy.currentProjectName,
                displayName(fromDirectoryName: name) == currentProjectName {
                 continue
             }
@@ -137,10 +123,11 @@ enum DerivedDataReaper {
             let ownerKnown: Bool
             let isOrphan: Bool
 
-            if let expectedNames {
-                // 自定义根：这个根目录只由本应用写入，摘要对不上就是没人再用的残留
+            if let customOwner {
+                let path = FilePathIdentity.canonical(customOwner)
+                guard path != currentProjectPath else { continue }
                 ownerKnown = true
-                isOrphan = !expectedNames.contains(name)
+                isOrphan = !knownPaths.contains(path)
             } else if let workspacePath {
                 ownerKnown = true
                 isOrphan = !fm.fileExists(atPath: workspacePath)
@@ -172,7 +159,8 @@ enum DerivedDataReaper {
                     lastUsed: lastUsed,
                     reason: reason,
                     workspacePath: workspacePath,
-                    ownerKnown: ownerKnown
+                    ownerKnown: ownerKnown,
+                    customOwner: customOwner
                 )
             )
         }
@@ -182,24 +170,37 @@ enum DerivedDataReaper {
 
     // MARK: - 删除
 
+    @concurrent
+    static func clearAll(root: URL, shared: Bool) async throws {
+        if !shared {
+            try await ManagedDerivedData.clear(in: root)
+            return
+        }
+        guard root.path == ProjectService.xcodeDefaultDerivedDataRoot.path,
+              ManagedDerivedData.isDirectory(root) else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.removeItem(at: root)
+    }
+
     /// 删除给定候选，返回实际清出的字节数与条目数。失败的条目静默跳过
     /// （目录可能正被 Xcode 持有），不把「少删了一个缓存」升格成用户可见的错误。
-    @discardableResult
+    @concurrent
     static func remove(_ candidates: [Candidate]) async -> (count: Int, bytes: UInt64) {
-        await Task.detached(priority: .utility) {
-            var count = 0
-            var bytes: UInt64 = 0
-            for candidate in candidates {
-                do {
-                    try FileManager.default.removeItem(at: candidate.url)
-                    count += 1
-                    bytes += candidate.sizeBytes
-                } catch {
-                    continue
-                }
+        var count = 0
+        var bytes: UInt64 = 0
+        for candidate in candidates {
+            if Task.isCancelled { break }
+            guard ManagedDerivedData.isDirectory(candidate.url) else { continue }
+            if let owner = candidate.customOwner {
+                guard ManagedDerivedData.owner(of: candidate.url) == owner else { continue }
             }
-            return (count, bytes)
-        }.value
+            guard lastUsedDate(of: candidate.url) == candidate.lastUsed else { continue }
+            do {
+                try FileManager.default.removeItem(at: candidate.url)
+                count += 1
+                bytes += candidate.sizeBytes
+            } catch { continue }
+        }
+        return (count, bytes)
     }
 
     // MARK: - 私有
@@ -275,6 +276,7 @@ enum DiskUsage {
         ) else { return 0 }
         var total: UInt64 = 0
         for case let fileURL as URL in enumerator {
+            if Task.isCancelled { break }
             guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
                   values.isRegularFile == true,
                   let size = values.fileSize

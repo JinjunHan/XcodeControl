@@ -53,8 +53,10 @@ struct AppNameReader {
         if project.kind == .workspace { track(url.appendingPathComponent("contents.xcworkspacedata")) }
         let bundles = SharedSchemeMetadataReader.projectBundles(referencedBy: url, kind: project.kind)
             .filter { !$0.pathComponents.contains("Pods") }
-        let launchID = project.lastScheme.flatMap { scheme in
-            launchTargetID(scheme: scheme, containers: project.kind == .workspace ? [url] + bundles : bundles)
+        let launchTarget = project.lastScheme.flatMap { scheme in
+            SharedSchemeMetadataReader.launchTarget(
+                scheme: scheme, containers: project.kind == .workspace ? [url] + bundles : bundles
+            ) { track($0) }
         }
         var apps: [Target] = []
         for bundle in bundles {
@@ -85,25 +87,13 @@ struct AppNameReader {
 
         // 自定义 Scheme 名可以与 Target 完全不同。无法唯一定位时避免误用另一个 App。
         let matches = apps.filter { app in
-            if let launchID { return app.id == launchID }
+            if let launchTarget {
+                return launchTarget.matches(name: app.name, projectPath: app.bundle.path, id: app.id)
+            }
             return app.name == (project.lastScheme ?? project.name)
         }
         if matches.count == 1 { return sourceName(for: matches[0]) }
-        if launchID == nil, apps.count == 1 { return sourceName(for: apps[0]) }
-        return nil
-    }
-
-    private mutating func launchTargetID(scheme: String, containers: [URL]) -> String? {
-        guard !scheme.contains("/") else { return nil }
-        for container in containers {
-            let file = container.appendingPathComponent("xcshareddata/xcschemes/\(scheme).xcscheme")
-            track(file)
-            guard let data = try? Data(contentsOf: file),
-                  let xml = try? XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever),
-                  let node = try? xml.nodes(forXPath: "//LaunchAction/BuildableProductRunnable/BuildableReference/@BlueprintIdentifier").first
-            else { continue }
-            return node.stringValue
-        }
+        if launchTarget == nil, apps.count == 1 { return sourceName(for: apps[0]) }
         return nil
     }
 

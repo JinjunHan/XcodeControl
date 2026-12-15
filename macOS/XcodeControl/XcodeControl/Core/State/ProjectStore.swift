@@ -24,7 +24,9 @@ final class ProjectStore {
     /// 当前项目解析后的真实路径
     private(set) var currentURL: URL?
     private(set) var info: ProjectInfo?
-    private(set) var isLoading = false
+    private var loadingCount = 0
+    var isLoading: Bool { loadingCount > 0 }
+    @ObservationIgnored var onRestoreDestination: ((String?) -> Void)?
     private(set) var loadError: String?
     /// 托管项目的 Git/worktree 元数据；非 Git 项目不会出现在字典中。
     private(set) var projectGitMetadata: [UUID: GitProjectMetadata] = [:]
@@ -60,11 +62,13 @@ final class ProjectStore {
 
     @ObservationIgnored
     private var appNameTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var pendingNames: [(XcodeProject, URL?)] = []
+    @ObservationIgnored private var namesChanged = false
 
     /// 由 AppState 注入
     var prefs: Preferences?
 
-    private let store = RecentProjectsStore()
+    private let store: RecentProjectsStore
     private var activeAccess: BookmarkStore.Resolved?
     /// 取消过期的图标扫描（批量添加时只保留最后一次）
     private var iconLoadGeneration = 0
@@ -82,7 +86,8 @@ final class ProjectStore {
 
     // MARK: - 生命周期
 
-    init() {
+    init(store: RecentProjectsStore = RecentProjectsStore()) {
+        self.store = store
         items = store.load()
         refreshMissingFlags()
         scheduleIconRefresh()
@@ -123,9 +128,9 @@ final class ProjectStore {
 
     /// 从列表中选择一个项目并激活。
     func select(_ project: XcodeProject) async {
-        isLoading = true
+        loadingCount += 1
         loadError = nil
-        defer { isLoading = false }
+        defer { loadingCount -= 1 }
 
         do {
             let resolved = try BookmarkStore.resolve(project.bookmark)
@@ -155,9 +160,9 @@ final class ProjectStore {
         refreshIcon: Bool = true,
         refreshGitMetadata: Bool = true
     ) async -> Bool {
-        isLoading = true
+        loadingCount += 1
         loadError = nil
-        defer { isLoading = false }
+        defer { loadingCount -= 1 }
 
         do {
             let (url, kind) = try ProjectService.normalize(rawURL)
@@ -213,30 +218,57 @@ final class ProjectStore {
     /// 扫描目录下的工程并批量加入列表，不切换当前项目。
     /// - Returns: (新加入数, 已存在跳过数)
     func addDiscovered(under root: URL) async -> (added: Int, skipped: Int) {
-        let discovered = ProjectService.discoverProjects(under: root)
-        var added = 0
-        var skipped = 0
-        for url in discovered {
-            let isNew = await add(
-                url: url,
-                makeCurrent: false,
-                refreshIcon: false,
-                refreshGitMetadata: false
-            )
-            if isNew { added += 1 } else { skipped += 1 }
+        let urls = await ProjectService.discoverProjects(under: root)
+        return await addBatch(urls)
+    }
+
+    /// 扫描与书签创建放到后台，最后一步才合并到实时列表，避免逐条编码所有书签。
+    func addBatch(_ urls: [URL]) async -> (added: Int, skipped: Int) {
+        guard !urls.isEmpty, !Task.isCancelled else { return (0, 0) }
+        let prepared = await Self.prepareImports(urls)
+        guard !Task.isCancelled else { return (0, 0) }
+        var indices: [String: Int] = [:]
+        for (index, item) in items.enumerated() {
+            indices[FilePathIdentity.canonical(item.lastKnownPath)] = index
         }
-        if added > 0 {
-            scheduleIconRefresh()
+        var newItems: [XcodeProject] = []
+        var imported = Set<String>()
+        for (path, project) in prepared where imported.insert(path).inserted {
+            if let index = indices[path] {
+                items[index].bookmark = project.bookmark
+                if current?.id == items[index].id { current = items[index] }
+                missingProjectIDs.remove(items[index].id)
+            } else {
+                newItems.append(project)
+            }
         }
+        items.insert(contentsOf: newItems.reversed(), at: 0)
+        store.save(items)
+        refreshAppNames()
+        if !newItems.isEmpty { scheduleIconRefresh() }
         scheduleGitMetadataRefresh()
-        return (added, skipped)
+        return (newItems.count, urls.count - newItems.count)
+    }
+
+    @concurrent
+    private static func prepareImports(_ urls: [URL]) async -> [(String, XcodeProject)] {
+        var result: [(String, XcodeProject)] = []
+        for raw in urls {
+            guard !Task.isCancelled else { break }
+            guard let (url, kind) = try? ProjectService.normalize(raw),
+                  let bookmark = try? BookmarkStore.makeBookmark(for: url) else { continue }
+            let project = XcodeProject(name: ProjectService.displayName(for: url), bookmark: bookmark,
+                                       lastKnownPath: url.path, kind: kind)
+            result.append((FilePathIdentity.canonical(url.path), project))
+        }
+        return result
     }
 
     /// 重新解析当前项目的 scheme 列表。
     func reloadInfo() async {
         guard let project = current, let url = currentURL else { return }
-        isLoading = true
-        defer { isLoading = false }
+        loadingCount += 1
+        defer { loadingCount -= 1 }
         scheduleAppNameRefresh(for: project)
         await loadInfo(for: project, url: url)
     }
@@ -245,10 +277,13 @@ final class ProjectStore {
         items.removeAll { $0.id == project.id }
         missingProjectIDs.remove(project.id)
         appNameTasks.removeValue(forKey: project.id)?.cancel()
+        pendingNames.removeAll { $0.0.id == project.id }
+        loadPendingNames()
         icons.removeValue(forKey: project.id)
         projectGitMetadata.removeValue(forKey: project.id)
         store.save(items)
         if current?.id == project.id {
+            infoLoadGeneration += 1
             releaseAccess()
             current = nil
             currentURL = nil
@@ -271,6 +306,7 @@ final class ProjectStore {
         iconLoadGeneration += 1
         invalidateGitMetadataRefresh()
         store.save(items)
+        infoLoadGeneration += 1
         releaseAccess()
         current = nil
         currentURL = nil
@@ -680,8 +716,12 @@ final class ProjectStore {
     func refreshAppNames() {
         for task in appNameTasks.values { task.cancel() }
         appNameTasks.removeAll()
-        guard prefs?.showAppName == true else { return }
-        for project in items { scheduleAppNameRefresh(for: project) }
+        pendingNames.removeAll()
+        if prefs?.showAppName == true {
+            pendingNames = items.reversed().filter { $0.id != current?.id }.map { ($0, nil) }
+            if let current, !items.isEmpty { pendingNames.append((current, nil)) }
+        }
+        loadPendingNames()
     }
 
     func recordBuiltAppName(for project: XcodeProject, product: URL) {
@@ -695,20 +735,38 @@ final class ProjectStore {
 
     private func scheduleAppNameRefresh(for project: XcodeProject, product: URL? = nil) {
         guard let prefs, prefs.showAppName else { return }
-        let id = project.id
-        let language = prefs.resolvedLanguage.rawValue
-        appNameTasks[id]?.cancel()
-        appNameTasks[id] = Task(priority: .utility) { [weak self] in
-            guard !Task.isCancelled else { return }
-            let record = await AppNameReader.read(project, language: language, product: product)
-            guard !Task.isCancelled, let self else { return }
-            self.appNameTasks[id] = nil
-            // 只合并名称，不能覆盖扫描期间用户刚修改的设备、排序或 bookmark。
-            guard var latest = self.items.first(where: { $0.id == id }),
-                  latest.cachedAppName != record else { return }
-            latest.cachedAppName = record
-            self.upsert(latest)
+        appNameTasks.removeValue(forKey: project.id)?.cancel()
+        pendingNames.removeAll { $0.0.id == project.id }
+        pendingNames.append((project, product))
+        loadPendingNames()
+    }
+
+    // 当前工程与刚生成的产物优先。每批最多四个文件读取任务，整批完成后只写一次。
+    private func loadPendingNames() {
+        while appNameTasks.count < 4, let (project, product) = pendingNames.popLast() {
+            guard let prefs, prefs.showAppName else { continue }
+            let id = project.id
+            let language = prefs.resolvedLanguage.rawValue
+            appNameTasks[id] = Task(priority: .utility) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let record = await AppNameReader.read(project, language: language, product: product)
+                guard !Task.isCancelled, let self else { return }
+                self.appNameTasks[id] = nil
+                defer { self.loadPendingNames() }
+                guard let index = self.items.firstIndex(where: { $0.id == id }),
+                      self.items[index].cachedAppName != record else { return }
+                self.items[index].cachedAppName = record
+                if self.current?.id == id { self.current = self.items[index] }
+                self.namesChanged = true
+            }
         }
+        if appNameTasks.isEmpty { flushAppNames() }
+    }
+
+    func flushAppNames() {
+        guard namesChanged else { return }
+        store.save(items)
+        namesChanged = false
     }
 
     // MARK: - 私有
@@ -719,6 +777,7 @@ final class ProjectStore {
 
         current = project
         currentURL = url
+        onRestoreDestination?(project.lastDestinationID)
         scheduleAppNameRefresh(for: project)
         resetGitState()
         store.currentProjectID = project.id
@@ -853,17 +912,7 @@ final class ProjectStore {
 
         let root = URL(fileURLWithPath: worktree.path, isDirectory: true)
         guard FileManager.default.fileExists(atPath: root.path) else { return nil }
-        let scanTask = Task.detached(priority: .utility) {
-            ProjectService.discoverProjects(
-                under: root,
-                maximumDirectories: 5_000
-            )
-        }
-        let discovered = await withTaskCancellationHandler {
-            await scanTask.value
-        } onCancel: {
-            scanTask.cancel()
-        }
+        let discovered = await ProjectService.discoverProjects(under: root, maximumDirectories: 5_000)
         guard !Task.isCancelled, let current else { return nil }
         let matchingProjects = discovered.filter {
             isProjectPath($0.path, ownedBy: worktree)

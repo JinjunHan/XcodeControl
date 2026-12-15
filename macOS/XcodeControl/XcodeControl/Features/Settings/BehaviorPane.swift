@@ -90,6 +90,10 @@ struct BehaviorPane: View {
             }
         }
         .formStyle(.grouped)
+        .task { await state.notifications.refreshAuthorization() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await state.notifications.refreshAuthorization() }
+        }
         // 录制快捷键时监听全局按键
         .onKeyDown(recording != nil) { event in
             handleRecording(event)
@@ -100,11 +104,11 @@ struct BehaviorPane: View {
 
     private func notifToggle(_ label: String, get: @escaping () -> Bool, set: @escaping (Bool) -> Void) -> some View {
         Toggle(label, isOn: Binding(
-            get: get,
+            get: { get() && state.notifications.isAuthorized },
             set: { newValue in
                 if newValue {
                     Task {
-                        let ok = await state.notifications.requestAuthorizationIfNeeded()
+                        let ok = await state.notifications.refreshAuthorization(requestIfNeeded: true)
                         await MainActor.run {
                             if !ok {
                                 // 用户拒绝授权——打开系统通知设置

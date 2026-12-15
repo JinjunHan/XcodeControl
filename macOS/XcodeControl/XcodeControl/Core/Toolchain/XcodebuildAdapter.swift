@@ -112,6 +112,7 @@ enum XcodebuildAdapter {
     static func resolvePackageDependencies(
         _ request: PackageResolutionRequest
     ) async throws -> ProcessResult {
+        try ManagedDerivedData.prepare(request.derivedDataPath, project: request.project)
         let result = try await ProcessRunner.run(
             Toolchain.xcodebuildPath,
             packageResolutionArguments(request),
@@ -128,6 +129,7 @@ enum XcodebuildAdapter {
     // MARK: - 构建设置
 
     /// `xcodebuild -showBuildSettings -json`，取产物路径与 bundle id。
+    @concurrent
     static func showBuildSettings(
         project: URL,
         kind: XcodeProject.Kind,
@@ -156,19 +158,43 @@ enum XcodebuildAdapter {
         guard result.isSuccess else {
             throw XcodebuildError.buildSettingsFailed(result.combinedTrimmed)
         }
-        return try parseBuildSettings(result.stdout)
+        let bundles = SharedSchemeMetadataReader.projectBundles(referencedBy: project, kind: kind)
+        let target = SharedSchemeMetadataReader.launchTarget(
+            scheme: scheme, containers: kind == .workspace ? [project] + bundles : bundles
+        )
+        return try parseBuildSettings(result.stdout, launchTarget: target, scheme: scheme)
     }
 
-    static func parseBuildSettings(_ json: String) throws -> (productPath: URL, bundleIdentifier: String) {
+    static func parseBuildSettings(
+        _ json: String,
+        launchTarget: SharedSchemeMetadataReader.LaunchTarget? = nil,
+        scheme: String? = nil
+    ) throws -> (productPath: URL, bundleIdentifier: String) {
         guard let start = json.firstIndex(of: "["),
               let data = String(json[start...]).data(using: .utf8),
-              let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              let settings = array.first?["buildSettings"] as? [String: Any]
+              let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else {
             throw XcodebuildError.buildSettingsFailed(L10n.t("无法解析 -showBuildSettings 的输出"))
         }
 
-        guard let dir = settings["BUILT_PRODUCTS_DIR"] as? String,
+        let apps = array.compactMap { row -> [String: Any]? in
+            guard var settings = row["buildSettings"] as? [String: Any],
+                  let product = settings["FULL_PRODUCT_NAME"] as? String, product.hasSuffix(".app")
+            else { return nil }
+            if settings["TARGET_NAME"] == nil { settings["TARGET_NAME"] = row["target"] }
+            return settings
+        }
+        let matches = apps.filter { settings in
+            let name = settings["TARGET_NAME"] as? String
+            if let launchTarget {
+                return launchTarget.matches(name: name, projectPath: settings["PROJECT_FILE_PATH"] as? String)
+            }
+            return apps.count == 1 || (scheme != nil && name == scheme)
+        }
+        guard matches.count == 1, let settings = matches.first else {
+            throw XcodebuildError.buildSettingsFailed(L10n.t("无法确定要运行的应用，请检查 Scheme 的运行目标。"))
+        }
+        guard let dir = (settings["TARGET_BUILD_DIR"] ?? settings["BUILT_PRODUCTS_DIR"]) as? String,
               let productName = settings["FULL_PRODUCT_NAME"] as? String
         else {
             throw XcodebuildError.buildSettingsFailed(L10n.t("构建设置中缺少 BUILT_PRODUCTS_DIR / FULL_PRODUCT_NAME"))
@@ -219,7 +245,8 @@ enum XcodebuildAdapter {
         onLine: @escaping @Sendable (String, StreamKind) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void
     ) throws -> RunningProcess {
-        try ProcessRunner.stream(
+        try ManagedDerivedData.prepare(request.derivedDataPath, project: request.project)
+        return try ProcessRunner.stream(
             Toolchain.xcodebuildPath,
             buildArguments(request),
             cwd: request.project.deletingLastPathComponent(),

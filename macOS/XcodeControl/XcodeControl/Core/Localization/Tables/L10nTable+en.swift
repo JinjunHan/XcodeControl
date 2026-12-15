@@ -225,8 +225,10 @@ extension L10nTable {
         "超过 %d 天未构建": "Not built for over %d days",
         "依据缓存里记录的工程路径判定；路径已不存在即回收。判不出归属的目录会跳过。":
             "Judged by the project path recorded in each cache; if the path no longer exists, it is reaped. Directories whose owner cannot be determined are skipped.",
-        "自定义目录由本应用管理，可精确判定归属；不属于任何已托管工程的目录即回收。":
-            "This custom directory is managed by this app, so ownership is exact; any directory not belonging to a managed project is reaped.",
+        "只清理带有 XcodeControl 标记的缓存。其他文件和旧版缓存会保留。":
+            "Only caches marked by XcodeControl are cleaned. Other files and older caches are kept.",
+        "无法确定要运行的应用，请检查 Scheme 的运行目标。":
+            "Cannot determine which app to run. Check the Run target in the scheme.",
         "没有可回收的 Derived Data": "No Derived Data to Reap",
         "所有缓存都属于仍在使用的工程。": "All caches belong to projects still in use.",
         "回收 %d 份 Derived Data？": "Reap %d Derived Data caches?",

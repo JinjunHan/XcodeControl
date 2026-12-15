@@ -221,8 +221,10 @@ extension L10nTable {
         "超过 %d 天未构建": "Sin compilar desde hace más de %d días",
         "依据缓存里记录的工程路径判定；路径已不存在即回收。判不出归属的目录会跳过。":
             "Se juzga por la ruta del proyecto registrada en cada caché; si ya no existe, se depura. Se omiten los directorios cuya pertenencia no puede determinarse.",
-        "自定义目录由本应用管理，可精确判定归属；不属于任何已托管工程的目录即回收。":
-            "Esta app gestiona el directorio personalizado, así que la pertenencia es exacta; se depura cualquier directorio que no pertenezca a un proyecto gestionado.",
+        "只清理带有 XcodeControl 标记的缓存。其他文件和旧版缓存会保留。":
+            "Solo se eliminan las cachés marcadas por XcodeControl. Se conservan los demás archivos y las cachés anteriores.",
+        "无法确定要运行的应用，请检查 Scheme 的运行目标。":
+            "No se pudo determinar qué app ejecutar. Revisa el destino de ejecución del esquema.",
         "没有可回收的 Derived Data": "No hay Derived Data que depurar",
         "所有缓存都属于仍在使用的工程。": "Todas las cachés pertenecen a proyectos aún en uso.",
         "回收 %d 份 Derived Data？": "¿Depurar %d cachés de Derived Data?",
